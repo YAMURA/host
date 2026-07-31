@@ -10,6 +10,8 @@ Run:
 See README.md for setup, whitelist, and deployment (systemd/Docker) notes.
 """
 import asyncio
+import functools
+import inspect
 import logging
 import os
 import re
@@ -41,7 +43,18 @@ def sanitize_name(raw: str) -> str:
 
 
 def require_approved(func):
-    async def wrapper(message: Message, *args, **kwargs):
+    # aiogram's DI system injects whatever context data is available
+    # (dispatcher, bot, state, event_from_user, command, ...) into any
+    # handler whose signature can accept it -- and an open **kwargs on the
+    # wrapper looks like it can accept everything. We only want to forward
+    # to the *real* handler the specific parameters it actually declares,
+    # otherwise it blows up with e.g. "got an unexpected keyword argument
+    # 'dispatcher'".
+    sig = inspect.signature(func)
+    accepted_params = set(sig.parameters.keys())
+
+    @functools.wraps(func)
+    async def wrapper(message: Message, **kwargs):
         user_id = message.from_user.id
         db.register_user_if_new(user_id, message.from_user.username)
         status = db.get_user_status(user_id)
@@ -54,7 +67,8 @@ def require_approved(func):
                     "An admin needs to approve you before you can upload or run scripts."
                 )
             return
-        return await func(message, *args, **kwargs)
+        filtered_kwargs = {k: v for k, v in kwargs.items() if k in accepted_params}
+        return await func(message, **filtered_kwargs)
     return wrapper
 
 
